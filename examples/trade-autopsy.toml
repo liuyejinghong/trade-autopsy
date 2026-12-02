@@ -1,0 +1,91 @@
+# Example configuration for trade-autopsy (TOML or JSON; fail-closed on unknown keys).
+# Paths are resolved relative to this config file unless absolute.
+
+[project]
+name = "demo-synthetic-strategy"
+description = "Synthetic multi-domain strategy demo with planted wick sweeps, adverse rule, whipsaw pair, and replicated feature."
+
+[inputs.trades]
+file = "data/trades.csv"
+id_col = "trade_id"
+entry_ts_col = "entry_ts"
+exit_ts_col = "exit_ts"
+side_col = "side"
+entry_price_col = "entry_price"
+return_col = "return"
+return_unit = "decimal"            # "decimal" (-0.015 = -1.5%) or "percent" (-1.5 = -1.5%)
+rule_col = "rule"
+exit_reason_col = "exit_reason"
+tp_reached_col = "tp_reached"
+stop_price_col = "stop_price"
+domain_col = "domain"
+
+[inputs.ohlcv_fine]
+file = "data/bars_fine.csv"
+ts_col = "ts"
+open_col = "open"
+high_col = "high"
+low_col = "low"
+close_col = "close"
+domain_col = "domain"
+ts_convention = "bar_open"         # "bar_open" or "bar_close"
+bar_seconds = 900                  # 15m synthetic bars
+
+[inputs.ohlcv_anchor]
+file = "data/bars_anchor.csv"
+ts_col = "ts"
+open_col = "open"
+high_col = "high"
+low_col = "low"
+close_col = "close"
+domain_col = "domain"
+ts_convention = "bar_open"         # "bar_open" or "bar_close"
+bar_seconds = 3600                 # 1h decision bars
+
+[inputs.features]
+file = "data/features.csv"
+id_col = "trade_id"
+feature_ts_col = "feature_ts"      # enforces feature_ts <= entry_ts fail-closed
+domain_col = "domain"
+feature_cols = ["dist_ma20_atr", "trend_strength", "vol_regime", "noise_feature"]
+
+[inputs.features.feature_groups]
+price_extension = ["dist_ma20_atr", "trend_strength"]
+volatility = ["vol_regime"]
+noise = ["noise_feature"]
+
+[analysis]
+loss_deadband = 0.0001
+instant_adverse_mfe_pct = 0.005
+tp1_threshold_pct = 0.011
+friction_loss_cap_pct = 0.004
+hard_stop_pct = 0.05
+post_exit_horizon_hours = 24.0
+post_exit_rebound_pct = 0.018
+edge_horizons_hours = [3.0, 6.0, 12.0, 24.0, 48.0]
+atr_period = 14
+min_rule_trades = 10
+anchor_stop_reasons = ["anchor_stop"]
+buffer_test_pcts = [0.0015, 0.003, 0.005]
+rolling_loss_window_hours = 48.0
+reverse_exit_reasons = ["reverse_exit"]
+whipsaw_max_gap_seconds = 3600.0
+cv_folds = 5
+embargo_pct = 0.01
+meta_l2_reg = 1.0
+discovery_ratio = 0.70
+mda_repeats = 3
+seed = 42
+
+[thresholds]
+instant_adverse_caution = 0.45
+instant_adverse_warning = 0.65
+wick_loss_share_caution = 0.12
+wick_loss_share_warning = 0.25
+edge_ratio_warning = 1.0
+wick_reclaim_caution = 0.35
+wick_reclaim_warning = 0.50
+runs_p_warning = 0.05
+whipsaw_double_hit_caution = 0.25
+whipsaw_double_hit_warning = 0.35
+meta_auc_signal_min = 0.54
