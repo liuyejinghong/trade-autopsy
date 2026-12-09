@@ -44,19 +44,22 @@ ln -s ~/field-lab/trade-autopsy ~/.claude/skills/trade-autopsy
 ### 1. 回测亏损体检（内置 240 笔合成演示数据集）
 
 ```bash
-python3 scripts/trade_autopsy.py \
+python3 <skill-dir>/scripts/trade_autopsy.py \
   --config examples/trade-autopsy.toml \
   --json out/demo-autopsy.json \
   --markdown out/demo-autopsy.md
 ```
+
+在仓库根目录直接运行时可将 `<skill-dir>/` 省略为 `scripts/trade_autopsy.py`。
 
 ### 2. 实盘亏损月尸检与参考回测对账
 
 复制 [`examples/live-autopsy.toml`](examples/live-autopsy.toml)，填入实盘成交表、可选参考回测表、1m/1h K 线与 `[hygiene]` 排除规则后运行同一命令即可。
 
 - 默认输出中文 Markdown 报告；加 `--lang en` 输出英文报告；
+- `[inputs.*]` 内的相对数据路径以**配置文件所在目录**为基准，`--json` / `--markdown` / `--embed` 以当前工作目录为基准；
 - `--embed page.html` 可将 JSON 安全替换进已有 HTML 的 `<script type="application/json" id="trade-autopsy-data">` 块；
-- 全配置严格 **fail-closed**：未知键、非法类型、未声明的过滤字段或特征表未来泄露（`feature_ts > entry_ts`）均直接报错中止。
+- 全配置与统计口径严格 **fail-closed（v0.2.1 加固）**：未知键、非法类型、未声明的过滤字段或特征表未来泄露（`feature_ts > entry_ts`）均直接报错中止；M6 `gross_above_deadband` 严格剔除缺毛收益样本（不回落净收益）并分列请求/拟合/跳过折数；M2 与 M3 固定视野指标要求完整时间窗覆盖并单独统计右删失样本（`truncated_losers` / `censored_trades_by_horizon`）。
 
 ## 数学口径与文献
 

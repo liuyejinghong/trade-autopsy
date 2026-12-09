@@ -208,11 +208,11 @@ class TestV02LiveAndGuards(unittest.TestCase):
                 domain="ETH",
                 ts_convention="bar_open",
                 bar_seconds=3600.0,
-                ts=[0.0, 3600.0, 7200.0, 10800.0, 14400.0],
-                open=[100.0, 101.0, 101.0, 99.0, 97.0],
-                high=[101.0, 103.0, 101.5, 99.5, 98.0],
-                low=[99.5, 100.5, 98.0, 97.0, 96.0],
-                close=[101.0, 101.0, 98.5, 97.5, 96.5],
+                ts=[0.0, 3600.0, 7200.0, 10800.0, 14400.0, 18000.0],
+                open=[100.0, 101.0, 101.0, 99.0, 97.0, 96.5],
+                high=[101.0, 103.0, 101.5, 99.5, 98.0, 97.0],
+                low=[99.5, 100.5, 98.0, 97.0, 96.0, 96.2],
+                close=[101.0, 101.0, 98.5, 97.5, 96.5, 96.8],
             )
         }
         m3, rec = run_wick_sweep_audit([s1, s2], abars, abars, _ANALYSIS_DEFAULTS, _THRESHOLD_DEFAULTS)
@@ -377,7 +377,8 @@ class TestV02LiveAndGuards(unittest.TestCase):
             self.assertEqual(main(["--config", str(p / "cfg.toml"), "--json", str(out_json), "--markdown", str(out_zh), "--lang", "zh"]), 0)
             self.assertEqual(main(["--config", str(p / "cfg.toml"), "--markdown", str(out_en), "--lang", "en"]), 0)
             data = json.loads(out_json.read_text(encoding="utf-8"))
-            self.assertEqual(data["version"], "0.2.0")
+            expected_version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
+            self.assertEqual(data["version"], expected_version)
             self.assertEqual(data["project"]["raw_trades"], 3)
             self.assertEqual(data["project"]["excluded_trades"], 1)
             self.assertEqual(data["project"]["total_trades"], 2)
@@ -546,6 +547,107 @@ class TestV02LiveAndGuards(unittest.TestCase):
             m6_ov["purged_cv_oof_auc_ci_95"][1] - m6_ov["purged_cv_oof_auc_ci_95"][0],
             naive_ci[1] - naive_ci[0],
         )
+
+    def test_v021_gross_label_isolation_right_censoring_folds_and_version_fail_closed(self) -> None:
+        from io_loaders import FeatureTable
+        from modules_price import run_edge_ratio
+        from price_utils import compute_post_exit_horizons
+        import trade_autopsy as ta_mod
+
+        # 1. M6 gross_above_deadband must exclude trades without gross_ret instead of falling back to net return
+        trades_g = []
+        fmap_g = {}
+        for i in range(40):
+            gr = 0.02 if i == 0 else None
+            r = 0.02 if i % 2 == 0 else -0.02
+            trades_g.append(_make_trade(f"G{i}", i * 7200.0, i * 7200.0 + 3600.0, ret=r, gross_ret=gr))
+            fmap_g[("ETH", f"G{i}")] = [1.0 if i % 2 == 0 else -1.0]
+        ft_g = FeatureTable(
+            feature_names=["f1"],
+            feature_groups={},
+            rows_by_trade_id={},
+            lookahead_checked=True,
+            causality_status="verified_timestamp",
+            rows_by_key=fmap_g,
+        )
+        m6_g = run_meta_labeling(
+            trades_g, ft_g, {**_ANALYSIS_DEFAULTS, "meta_label_mode": "gross_above_deadband"}, _THRESHOLD_DEFAULTS
+        )
+        self.assertEqual(m6_g["status"], "insufficient_sample")
+        self.assertEqual(m6_g["excluded_missing_gross_ret"], 39)
+        self.assertEqual(m6_g["matched_trades"], 1)
+
+        # 2. Right-censored 12h post-exit & M2 horizon (only 1h of bars remaining) must be counted as truncated/censored
+        loser = _make_trade("L1", 0.0, 3600.0, side=1, entry_price=100.0, ret=-0.02, exit_price=98.0)
+        short_bars = {
+            "ETH": BarSeries(
+                domain="ETH",
+                ts_convention="bar_open",
+                bar_seconds=3600.0,
+                ts=[0.0, 3600.0],
+                open=[100.0, 98.0],
+                high=[100.5, 98.5],
+                low=[98.0, 97.5],
+                close=[98.0, 98.0],
+            )
+        }
+        pe = compute_post_exit_horizons([loser], short_bars, [1.0, 12.0], tp1_pct=0.02)
+        self.assertEqual(pe["1h"]["checked_losers"], 1)
+        self.assertEqual(pe["1h"]["truncated_losers"], 0)
+        self.assertEqual(pe["12h"]["checked_losers"], 0)
+        self.assertEqual(pe["12h"]["truncated_losers"], 1)
+        self.assertEqual(pe["12h"]["coverage_rate"], 0.0)
+
+        m2_res = run_edge_ratio(
+            [loser], short_bars, short_bars, {**_ANALYSIS_DEFAULTS, "edge_horizons_hours": [1.0, 12.0]}, _THRESHOLD_DEFAULTS
+        )
+        self.assertEqual(m2_res["censored_trades_by_horizon"]["12h"], 1)
+        self.assertIsNone(m2_res["overall_raw_edge_ratio"]["12h"])
+
+        # 3. M6 reports requested vs fitted vs skipped folds when all folds are purged below min train size
+        all_ov = [_make_trade(f"A{i}", 0.0, 100000.0, ret=(0.02 if i % 2 == 0 else -0.02)) for i in range(40)]
+        fmap_a = {("ETH", f"A{i}"): [float(i % 2)] for i in range(40)}
+        ft_a = FeatureTable(
+            feature_names=["f1"],
+            feature_groups={},
+            rows_by_trade_id={},
+            lookahead_checked=True,
+            causality_status="verified_timestamp",
+            rows_by_key=fmap_a,
+        )
+        m6_zero = run_meta_labeling(all_ov, ft_a, {**_ANALYSIS_DEFAULTS, "cv_folds": 5}, _THRESHOLD_DEFAULTS)
+        self.assertEqual(m6_zero["status"], "insufficient_sample")
+        self.assertEqual(m6_zero["purged_cv_folds_requested"], 5)
+        self.assertEqual(m6_zero["purged_cv_folds_fitted"], 0)
+        self.assertEqual(m6_zero["purged_cv_folds_skipped"], 5)
+
+        # 4. Missing VERSION file fails closed instead of silently falling back to "0.2.0"
+        with tempfile.TemporaryDirectory() as td:
+            fake_scripts = Path(td) / "scripts"
+            fake_scripts.mkdir()
+            (Path(td) / "t.csv").write_text(
+                "trade_id,entry_ts,exit_ts,side,entry_price,return\n"
+                "T1,2026-01-01T00:00:00Z,2026-01-01T01:00:00Z,long,100,-0.01\n",
+                encoding="utf-8",
+            )
+            orig_dir = ta_mod._SCRIPT_DIR
+            try:
+                ta_mod._SCRIPT_DIR = fake_scripts
+                with self.assertRaises(RuntimeError):
+                    ta_mod.run_autopsy(
+                        {
+                            "project": {"name": "x", "description": ""},
+                            "inputs": {"trades": {"file": "t.csv"}},
+                            "hygiene": {"exclude_if": []},
+                            "reconciliation": {},
+                            "analysis": {**_ANALYSIS_DEFAULTS},
+                            "thresholds": {**_THRESHOLD_DEFAULTS},
+                            "report": {"period": "month", "top_periods_n": 0, "top_losers_n": 0, "include_regime_slices": False},
+                        },
+                        Path(td),
+                    )
+            finally:
+                ta_mod._SCRIPT_DIR = orig_dir
 
 
 if __name__ == "__main__":

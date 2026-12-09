@@ -85,7 +85,11 @@ def run_autopsy(config: dict[str, Any], base_dir: Path) -> dict[str, Any]:
     deadband = float(analysis["loss_deadband"])
     losers = [t for t in trades if t.ret < -deadband]
     version_file = _SCRIPT_DIR.parent / "VERSION"
-    version = version_file.read_text(encoding="utf-8").strip() if version_file.is_file() else "0.2.0"
+    if not version_file.is_file():
+        raise RuntimeError(f"Missing VERSION file: {version_file}")
+    version = version_file.read_text(encoding="utf-8").strip()
+    if not version:
+        raise RuntimeError(f"Empty VERSION file: {version_file}")
 
     return {
         "tool": "trade-autopsy",

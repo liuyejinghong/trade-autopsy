@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 - 2026-12-09
+
+- **M6 gross-return label integrity**: `meta_label_mode = "gross_above_deadband"` now strictly excludes trades missing `gross_ret` (reporting `excluded_missing_gross_ret`) instead of silently falling back to net return `t.ret`.
+- **M2/M3 full-horizon coverage**: fixed-horizon queries (`compute_post_exit_horizons` and `run_edge_ratio`) now require full time coverage across `[t_start, t_end]` and separately count right-censored samples (`truncated_losers` / `censored_trades_by_horizon`) instead of treating 1-bar partial overlaps as complete horizons.
+- **M6 Purged CV fold transparency**: outputs `purged_cv_folds_requested`, `purged_cv_folds_fitted`, and `purged_cv_folds_skipped` alongside `purged_cv_folds`.
+- **Fail-closed version read & docs**: raises `RuntimeError` if `VERSION` is missing/empty (removed stale `"0.2.0"` fallback); clarified `<skill-dir>/scripts/trade_autopsy.py` and config-relative input path resolution in `SKILL.md`.
+
 ## 0.2.0 - 2026-12-09
 
 Dual-use upgrade for **live-trading postmortems** and **backtest loss forensics** (100% backward compatible with v0.1.0 configs):

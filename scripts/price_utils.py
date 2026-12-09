@@ -9,11 +9,17 @@ from io_loaders import BarSeries, TradeRecord
 from stats_core import quantile
 
 
-def window_hi_lo(bars: BarSeries, t_start: float, t_end: float) -> tuple[float, float] | None:
-    """Return (max_high, min_low) for bars overlapping [t_start, t_end] in O(log B + K) without pre-entry leak."""
+def window_hi_lo_status(
+    bars: BarSeries,
+    t_start: float,
+    t_end: float,
+    *,
+    require_full_coverage: bool = True,
+) -> tuple[tuple[float, float] | None, str]:
+    """Return ((max_high, min_low) | None, status) where status is 'ok', 'no_overlap', or 'truncated'."""
     ts = bars.ts
     if not ts or t_end < t_start:
-        return None
+        return None, "no_overlap"
     if bars.ts_convention == "bar_close":
         # Bar i covers (ts[i] - bar_seconds, ts[i]].
         # A bar closing at t_start ended before [t_start, t_end]; start at first bar with ts[i] > t_start.
@@ -29,20 +35,41 @@ def window_hi_lo(bars: BarSeries, t_start: float, t_end: float) -> tuple[float, 
         if ts[i0] + bars.bar_seconds <= t_start + 1e-6:
             i0 += 1
         if i0 >= len(ts):
-            return None
+            return None, "no_overlap"
         if t_end > t_start:
             if ts[i0] >= t_end - 1e-6:
-                return None
+                return None, "no_overlap"
             i1 = bisect.bisect_left(ts, t_end - 1e-6)
         else:
             if ts[i0] > t_end + 1e-6:
-                return None
+                return None, "no_overlap"
             i1 = bisect.bisect_right(ts, t_end + 1e-6)
             if i1 <= i0 and ts[i0] <= t_end + 1e-6:
                 i1 = i0 + 1
     if i0 >= len(ts) or i1 <= i0:
-        return None
-    return max(bars.high[i0:i1]), min(bars.low[i0:i1])
+        return None, "no_overlap"
+    if require_full_coverage:
+        if bars.ts_convention == "bar_close":
+            covered_start = (ts[i0] - bars.bar_seconds) <= t_start + 1e-6
+            covered_end = ts[i1 - 1] >= t_end - 1e-6
+        else:
+            covered_start = ts[i0] <= t_start + 1e-6
+            covered_end = (ts[i1 - 1] + bars.bar_seconds) >= t_end - 1e-6
+        if not (covered_start and covered_end):
+            return None, "truncated"
+    return (max(bars.high[i0:i1]), min(bars.low[i0:i1])), "ok"
+
+
+def window_hi_lo(
+    bars: BarSeries,
+    t_start: float,
+    t_end: float,
+    *,
+    require_full_coverage: bool = False,
+) -> tuple[float, float] | None:
+    """Return (max_high, min_low) for bars overlapping [t_start, t_end] in O(log B + K) without pre-entry leak."""
+    hl, _ = window_hi_lo_status(bars, t_start, t_end, require_full_coverage=require_full_coverage)
+    return hl
 
 
 def last_closed_bar_idx(
@@ -124,6 +151,7 @@ def compute_post_exit_horizons(
         hkey = f"{h:g}h"
         h_sec = h * 3600.0
         checked = 0
+        truncated = 0
         from_entry_favs: list[float] = []
         from_exit_favs: list[float] = []
         from_exit_advs: list[float] = []
@@ -136,8 +164,10 @@ def compute_post_exit_horizons(
             bars = bars_by_domain.get(t.domain)
             if bars is None:
                 continue
-            hl = window_hi_lo(bars, t.exit_ts, t.exit_ts + h_sec)
+            hl, wstatus = window_hi_lo_status(bars, t.exit_ts, t.exit_ts + h_sec, require_full_coverage=True)
             if hl is None:
+                if wstatus == "truncated":
+                    truncated += 1
                 continue
             checked += 1
             hi, lo = hl
@@ -163,6 +193,7 @@ def compute_post_exit_horizons(
 
         out[hkey] = {
             "checked_losers": checked,
+            "truncated_losers": truncated,
             "coverage_rate": round(checked / total_losers, 4) if total_losers > 0 else 0.0,
             "derived_exit_price_count": derived_exit_px_n,
             "rebound_above_entry_rate": round(rebound_above_entry / checked, 4) if checked > 0 else None,

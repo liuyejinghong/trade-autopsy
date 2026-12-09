@@ -24,16 +24,18 @@ Read [`references/formulas.md`](references/formulas.md) when checking exact equa
 2. **Author a fail-closed TOML/JSON config.**
    - Validate hygiene exclusions strictly against objective pre-existing metadata (manual ops, known bugs, tiny probes) — never exclude normal losing strategy trades retroactively.
    - Include `feature_ts_col` in `[inputs.features]` so `feature_ts <= entry_ts` is enforced fail-closed. Without `feature_ts_col`, M6 refuses to run (`unverified_causality`) unless `allow_unverified_causality = true` is explicitly declared for static pre-entry tables.
+   - Relative input data paths inside `[inputs.*]` resolve against the config file's parent directory, whereas CLI output flags (`--json`, `--markdown`, `--embed`) resolve against the current working directory.
    - *Done when*: config has zero unknown keys or type errors.
 
 3. **Run the CLI.**
    ```bash
-   python3 scripts/trade_autopsy.py \
+   python3 <skill-dir>/scripts/trade_autopsy.py \
      --config path/to/config.toml \
      --json out/autopsy.json \
      --markdown out/autopsy.md \
      --lang zh
    ```
+   - `<skill-dir>` is the directory containing this `SKILL.md` (e.g. `~/.gemini/config/skills/trade-autopsy` or `~/.claude/skills/trade-autopsy`); when invoked from another strategy workspace, always run `<skill-dir>/scripts/trade_autopsy.py` rather than assuming `scripts/trade_autopsy.py` exists in the current working directory.
    - Use `--lang en` for English Markdown, or `--embed page.html [--embed-id trade-autopsy-data]` to safely update an existing JSON `<script>` block.
    - *Done when*: command exits 0 and emits strict RFC 8259 JSON (`NaN`/`Infinity` forbidden) plus Markdown.
 

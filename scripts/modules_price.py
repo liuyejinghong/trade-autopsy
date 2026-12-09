@@ -12,6 +12,7 @@ from price_utils import (  # noqa: F401
     find_enclosing_bar_idx,
     last_closed_bar_idx,
     window_hi_lo,
+    window_hi_lo_status,
 )
 from stats_core import mean, quantile
 
@@ -359,6 +360,7 @@ def run_edge_ratio(
 
     overall_raw: dict[str, tuple[list[float], list[float]]] = {f"{h:g}h": ([], []) for h in horizons}
     overall_atr: dict[str, tuple[list[float], list[float]]] = {f"{h:g}h": ([], []) for h in horizons}
+    censored_by_horizon: dict[str, int] = {f"{h:g}h": 0 for h in horizons}
     rule_raw: dict[str, dict[str, tuple[list[float], list[float]]]] = {}
     rule_counts: dict[str, int] = {}
 
@@ -371,8 +373,10 @@ def run_edge_ratio(
         atr_val = _entry_atr(t)
         for h in horizons:
             hkey = f"{h:g}h"
-            hl = window_hi_lo(bars, t.entry_ts, t.entry_ts + h * 3600.0)
+            hl, wstatus = window_hi_lo_status(bars, t.entry_ts, t.entry_ts + h * 3600.0, require_full_coverage=True)
             if hl is None:
+                if wstatus == "truncated":
+                    censored_by_horizon[hkey] += 1
                 continue
             fav, adv = favorable_adverse(t.side, t.entry_price, hl[0], hl[1])
             adv_mag = abs(adv)
@@ -423,6 +427,7 @@ def run_edge_ratio(
     return {
         "status": status,
         "horizons_hours": horizons,
+        "censored_trades_by_horizon": censored_by_horizon,
         "overall_raw_edge_ratio": overall_raw_er,
         "overall_atr_edge_ratio": overall_atr_er,
         "adverse_entry_rules": adverse_rules,

@@ -22,8 +22,9 @@ def _label_trade(t: TradeRecord, mode: str, deadband: float, be_cap: float) -> i
     if mode == "substantive_win":
         return 1 if t.ret > be_cap else 0
     if mode == "gross_above_deadband":
-        ref = t.gross_ret if t.gross_ret is not None else t.ret
-        return 1 if ref > deadband else 0
+        if t.gross_ret is None:
+            raise ValueError(f"gross_above_deadband requires non-null gross_ret (trade {t.trade_id!r})")
+        return 1 if t.gross_ret > deadband else 0
     return 1 if t.ret > deadband else 0
 
 
@@ -111,6 +112,13 @@ def run_meta_labeling(
     min_class = int(analysis.get("meta_min_class_count", 8))
     min_slice_n = int(analysis.get("meta_min_slice_samples", 15))
 
+    joined: list[tuple[TradeRecord, list[float | None]]] = []
+    for t in trades:
+        row = features.lookup(t.domain, t.trade_id)
+        if row is not None:
+            joined.append((t, row))
+
+    excluded_missing_gross_ret = 0
     if label_mode == "gross_above_deadband":
         if not any(t.gross_ret is not None for t in trades):
             return {
@@ -118,24 +126,27 @@ def run_meta_labeling(
                 "causality_status": features.causality_status,
                 "lookahead_checked": features.lookahead_checked,
                 "label_mode": label_mode,
+                "excluded_missing_gross_ret": len(joined),
                 "reason": "meta_label_mode='gross_above_deadband' requires gross_return_col (or gross_amount_col + notional_col)",
             }
+        before_n = len(joined)
+        joined = [(t, row) for t, row in joined if t.gross_ret is not None]
+        excluded_missing_gross_ret = before_n - len(joined)
 
-    joined: list[tuple[TradeRecord, list[float | None]]] = []
-    for t in trades:
-        row = features.lookup(t.domain, t.trade_id)
-        if row is not None:
-            joined.append((t, row))
     if len(joined) < min_samples:
-        return {
+        out_insuff: dict[str, Any] = {
             "status": "insufficient_sample",
             "causality_status": features.causality_status,
             "lookahead_checked": features.lookahead_checked,
+            "label_mode": label_mode,
             "matched_trades": len(joined),
             "required_min_samples": min_samples,
             "feature_audit": features.audit,
             "reason": f"only {len(joined)} trades matched features (need >= {min_samples})",
         }
+        if label_mode == "gross_above_deadband":
+            out_insuff["excluded_missing_gross_ret"] = excluded_missing_gross_ret
+        return out_insuff
 
     dom_counts: dict[str, int] = {}
     for t, _ in joined:
@@ -151,7 +162,7 @@ def run_meta_labeling(
     n_pos_prim = sum(y_prim)
     n_neg_prim = len(y_prim) - n_pos_prim
     if len(prim) < min_samples or n_pos_prim < min_class or n_neg_prim < min_class:
-        return {
+        out_prim: dict[str, Any] = {
             "status": "insufficient_sample",
             "causality_status": features.causality_status,
             "lookahead_checked": features.lookahead_checked,
@@ -167,6 +178,9 @@ def run_meta_labeling(
                 f"(need n>={min_samples}, pos>={min_class}, neg>={min_class})"
             ),
         }
+        if label_mode == "gross_above_deadband":
+            out_prim["excluded_missing_gross_ret"] = excluded_missing_gross_ret
+        return out_prim
 
     fnames = features.feature_names
     d = len(fnames)
@@ -336,7 +350,10 @@ def run_meta_labeling(
     else:
         status = "near_noise"
 
-    return {
+    fitted_folds_count = len(fitted_folds)
+    skipped_folds_count = len(splits) - fitted_folds_count
+
+    out_meta: dict[str, Any] = {
         "status": status,
         "role": "diagnostic_lead_generator_not_strategy_verdict",
         "causality_status": features.causality_status,
@@ -350,6 +367,9 @@ def run_meta_labeling(
         "feature_count": d,
         "feature_audit": features.audit,
         "purged_cv_folds": cv_folds,
+        "purged_cv_folds_requested": cv_folds,
+        "purged_cv_folds_fitted": fitted_folds_count,
+        "purged_cv_folds_skipped": skipped_folds_count,
         "purged_cv_oof_n": len(oof_y),
         "embargo_pct": embargo_pct,
         "purged_cv_oof_auc": round(cv_auc, 4) if cv_auc is not None else None,
@@ -361,3 +381,6 @@ def run_meta_labeling(
         "replicated_features": replicated_feats,
         "feature_ranking": sfi_rows[:25],
     }
+    if label_mode == "gross_above_deadband":
+        out_meta["excluded_missing_gross_ret"] = excluded_missing_gross_ret
+    return out_meta
