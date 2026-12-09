@@ -1,16 +1,27 @@
 # Changelog
 
+## 0.2.0 - 2026-12-09
+
+Dual-use upgrade for **live-trading postmortems** and **backtest loss forensics** (100% backward compatible with v0.1.0 configs):
+
+- **M0 Live Accounting & Reference Reconciliation (`scripts/modules_accounting.py`)**:
+  - Deterministic `[hygiene].exclude_if` filtering (`eq`, `neq`, `in`, `not_in`, `exists`, `missing`) over built-in fields or `[inputs.trades.metadata_cols]`, keeping non-strategy trades (manual/bug/probe) out of M1–M7 while preserving full raw/included/excluded counts and PnL sums.
+  - Trade economics breakdown separating `substantive_win`, `breakeven_micro_win`, `flat`, and `loss`; gross/fee/funding/net decomposition (zero backward fabrication when columns are absent); friction-flipped loss counts; equal-weight 1x vs notional-weighted sizing drag; and ex-top-1/top-2 winner concentration.
+  - 1-to-1 minimum-cost `[inputs.reference_trades]` reconciliation (Perold 1988 Implementation Shortfall) separating `matched_live`, `live_only_unmatched` (or `live_only_diverged` when labeled), `matched_execution_gap`, and `missed_reference_only_opportunity` (kept strictly outside realized live PnL) with configurable ambiguity handling (`best_cost` | `fail`).
+- **M7 Worst-Period & Causal Market-Regime Attribution (`scripts/modules_regime.py`)**:
+  - Worst-N `month`/`week`/`quarter` ranking with anchor-bar market return, range, median bar range, and Kaufman Efficiency Ratio (`ER`).
+  - Opt-in strictly causal `standard_v1` derived features (`atr_pct`, `dist_ma20_atr`, `boll_width_pct`, `kaufman_er`, `ret_24h`, `trend_alignment`) powering trend-alignment and volatility-quantile slices (and optional M6 input via `feed_meta = true`).
+  - Configurable `[report]` controls (`period`, `top_periods_n`, `top_losers_n`, `include_regime_slices`) defaulting to `0`/`false` to keep reports compact.
+- **Hard Statistical & Causality Fixes Across M1–M6**:
+  - Fixed `bar_close` boundary off-by-one leak in `window_hi_lo` and unified causal `last_closed_bar_idx` across M2 and M7.
+  - Fixed M3 candidate vs aligned stop-loss denominator mismatch, added `stop_price` fallback matching, and added multi-horizon (`1h/4h/12h`) direction-normalized post-exit trajectories across all losing trades (relative to both entry and exit price).
+  - Fixed M4 multi-domain sequence splicing: independent domains now run per-domain Wald-Wolfowitz tests by default (`scope = "per_domain_only"`) unless `analysis.m4_pool_domains = true`.
+  - Upgraded feature joins to `(domain, trade_id)` with orphan/mismatch audit counts; gated M6 with `unverified_causality` (when `feature_ts_col` is absent unless explicitly opted in), `insufficient_sample`, Hanley-McNeil 95% AUC confidence intervals, selectable `meta_label_mode`, and 20x faster Purged MDA via once-per-fold model reuse.
+
 ## 0.1.0 - 2026-12-02
 
 First public release.
 
 - Pure Python 3.11+ standard-library core (native `.csv`, `.json`, `.jsonl`; optional lazy `pyarrow.parquet` loader).
 - Fail-closed TOML/JSON configuration validation rejecting unknown keys, invalid types, out-of-range parameters, and feature lookahead (`feature_ts > entry_ts`).
-- Six independent quantitative loss-forensics diagnostic modules (no composite score):
-  - M1: John Sweeney (1985) intrabar MAE/MFE 4-way loss taxonomy (`post_tp_friction`, `wick_sweep_stop`, `instant_adverse`, `micro_profit_reversal`) + post-exit counterfactual rebound.
-  - M2: Curtis Faith (2007) exit-independent Entry Edge Ratio (raw and ATR-normalized E-Ratio across multiple horizons, overall and per rule).
-  - M3: Intrabar wick-sweep / stop-run audit honoring explicit `bar_open` vs `bar_close` anchor-bar timestamp conventions, reclaim rebound rate, true-breakout extra cost, and fixed-buffer recovery sweep.
-  - M4: Wald & Wolfowitz (1940) exact loss-clustering runs test, lag-1 autocorrelation, and conditional post-streak / rolling-window expectancy (cooldown trap detector).
-  - M5: Post-trade reverse / whipsaw "double-hit" attribution matrix with toxic rule-pair ranking and counterfactual original-direction surge check.
-  - M6: Lopez de Prado (2018) Purged & Embargoed K-Fold meta-labeling (pure-stdlib L2 regularized logistic regression with fold-internal standardization), walk-forward OOS quintile sizing vs blocking diagnosis, SFI, Purged OOS permutation MDA, and multi-domain / multi-era same-sign feature replication.
-- Outputs strict RFC 8259 JSON (with `definitions` and literature-cited `definition_metadata`), a 1-page Chinese or English Markdown report (`--lang zh|en`), and safe `--embed` HTML JSON replacement.
+- Six independent quantitative loss-forensics diagnostic modules (M1–M6) with strict RFC 8259 JSON, Chinese/English Markdown reports, and safe HTML `--embed`.

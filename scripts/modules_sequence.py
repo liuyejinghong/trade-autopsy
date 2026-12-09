@@ -6,7 +6,7 @@ from collections import deque
 from typing import Any
 
 from io_loaders import BarSeries, TradeRecord
-from modules_price import _favorable_adverse, _window_hi_lo
+from modules_price import _favorable_adverse, window_hi_lo
 from stats_core import lag1_autocorr, mean, wald_wolfowitz_runs_test
 
 
@@ -27,15 +27,15 @@ def run_loss_clustering(
     analysis: dict[str, Any],
     thresholds: dict[str, float],
 ) -> dict[str, Any]:
-    """M4: Wald-Wolfowitz (1940) runs test + conditional post-streak expectancy."""
+    """M4: Wald-Wolfowitz (1940) runs test + conditional post-streak expectancy without false cross-domain splicing."""
     if len(trades) < 6:
         return {"status": "unavailable", "reason": "fewer than 6 trades available"}
 
     deadband = float(analysis["loss_deadband"])
     win_sec = float(analysis["rolling_loss_window_hours"]) * 3600.0
     runs_alpha = float(thresholds["runs_p_warning"])
+    pool_domains = bool(analysis.get("m4_pool_domains", False))
 
-    # Group by domain so streaks never cross asset boundaries
     by_dom: dict[str, list[TradeRecord]] = {}
     for t in trades:
         by_dom.setdefault(t.domain, []).append(t)
@@ -44,24 +44,27 @@ def run_loss_clustering(
     streak_buckets: dict[str, list[TradeRecord]] = {"0": [], "1": [], "2": [], "3+": []}
     window_buckets: dict[str, list[TradeRecord]] = {"0": [], "1": [], "2+": []}
 
-    all_losses_bin: list[int] = []
-    all_rets: list[float] = []
     isolated_loss_sum = 0.0
     cluster3_loss_sum = 0.0
     total_loss_sum = 0.0
+    significant_domains: list[str] = []
 
     for dom, dtrades in sorted(by_dom.items()):
         dtrades_sorted = sorted(dtrades, key=lambda t: (t.entry_ts, t.exit_ts, t.trade_id))
         bin_seq = [1 if t.ret < -deadband else 0 for t in dtrades_sorted]
         rets = [t.ret for t in dtrades_sorted]
-        dom_runs[dom] = wald_wolfowitz_runs_test(bin_seq)
-        dom_runs[dom]["return_lag1_autocorr"] = (
-            round(ac, 4) if (ac := lag1_autocorr(rets)) is not None else None
-        )
-        all_losses_bin.extend(bin_seq)
-        all_rets.extend(rets)
+        rt = wald_wolfowitz_runs_test(bin_seq)
+        rt["return_lag1_autocorr"] = round(ac, 4) if (ac := lag1_autocorr(rets)) is not None else None
+        dom_runs[dom] = rt
+        if (
+            rt["n"] >= 6
+            and rt["z_stat"] is not None
+            and rt["p_value"] is not None
+            and rt["z_stat"] < 0
+            and rt["p_value"] < runs_alpha
+        ):
+            significant_domains.append(dom)
 
-        # Conditional streaks & rolling window loss count
         cur_streak = 0
         recent_loss_exits: deque[float] = deque()
         for t, is_loss in zip(dtrades_sorted, bin_seq):
@@ -78,7 +81,6 @@ def run_loss_clustering(
             else:
                 cur_streak = 0
 
-        # Isolated vs 3+ run gross loss decomposition
         i = 0
         n_d = len(dtrades_sorted)
         while i < n_d:
@@ -97,19 +99,46 @@ def run_loss_clustering(
                 cluster3_loss_sum += run_loss
             i = j
 
-    overall_runs = dom_runs[next(iter(dom_runs))] if len(dom_runs) == 1 else wald_wolfowitz_runs_test(all_losses_bin)
-    if len(dom_runs) > 1:
+    # Avoid splicing independent domains into a fake contiguous runs sequence
+    if len(dom_runs) == 1:
+        overall_runs = dict(dom_runs[next(iter(dom_runs))])
+        overall_runs["scope"] = "single_domain"
+        significant_clustering = bool(significant_domains)
+    elif pool_domains:
+        chrono = sorted(trades, key=lambda t: (t.entry_ts, t.exit_ts, t.domain, t.trade_id))
+        bin_all = [1 if t.ret < -deadband else 0 for t in chrono]
+        ret_all = [t.ret for t in chrono]
+        overall_runs = wald_wolfowitz_runs_test(bin_all)
         overall_runs["return_lag1_autocorr"] = (
-            round(ac, 4) if (ac := lag1_autocorr(all_rets)) is not None else None
+            round(ac, 4) if (ac := lag1_autocorr(ret_all)) is not None else None
         )
+        overall_runs["scope"] = "chronological_pooled"
+        z_val, p_val = overall_runs.get("z_stat"), overall_runs.get("p_value")
+        significant_clustering = bool(z_val is not None and p_val is not None and z_val < 0 and p_val < runs_alpha)
+    else:
+        total_n = sum(r["n"] for r in dom_runs.values())
+        total_losses = sum(r["n_losses"] for r in dom_runs.values())
+        overall_runs = {
+            "scope": "per_domain_only",
+            "n": total_n,
+            "n_losses": total_losses,
+            "n_non_losses": total_n - total_losses,
+            "observed_runs": None,
+            "expected_runs": None,
+            "z_stat": None,
+            "p_value": None,
+            "lag1_autocorr": None,
+            "return_lag1_autocorr": None,
+            "significant_domains": significant_domains,
+            "note": (
+                "Multi-domain runs are evaluated per domain without concatenating separate assets; "
+                "set analysis.m4_pool_domains=true only when domains share a single chronological state."
+            ),
+        }
+        significant_clustering = bool(significant_domains)
 
     streak_summary = {k: _summarize_bucket(v, deadband) for k, v in streak_buckets.items()}
     window_summary = {k: _summarize_bucket(v, deadband) for k, v in window_buckets.items()}
-
-    # Positive clustering means FEWER runs than expected (z < 0 and p < alpha)
-    z_val = overall_runs.get("z_stat")
-    p_val = overall_runs.get("p_value")
-    significant_clustering = bool(z_val is not None and p_val is not None and z_val < 0 and p_val < runs_alpha)
 
     m0 = streak_summary["0"]["mean_ret_pct"]
     m2 = streak_summary["2"]["mean_ret_pct"]
@@ -131,6 +160,7 @@ def run_loss_clustering(
         "status": status,
         "overall_runs_test": overall_runs,
         "by_domain_runs_test": dom_runs,
+        "significant_domains": significant_domains,
         "isolated_loss_share": round(abs(isolated_loss_sum) / denom, 4) if denom > 1e-12 else 0.0,
         "streak3plus_loss_share": round(abs(cluster3_loss_sum) / denom, 4) if denom > 1e-12 else 0.0,
         "conditional_by_prior_loss_streak": streak_summary,
@@ -162,7 +192,7 @@ def run_whipsaw_attribution(
     all_losers = [t for t in trades if t.ret < -deadband]
     total_gross_loss = sum(t.ret for t in all_losers)
     if not all_losers or abs(total_gross_loss) <= 1e-12:
-        return {"status": "clear", "reverse_losing_exits": 0}
+        return {"status": "clear", "reverse_losing_exits": 0, "top_toxic_pairs": []}
 
     by_dom: dict[str, list[TradeRecord]] = {}
     for t in trades:
@@ -193,7 +223,7 @@ def run_whipsaw_attribution(
                     pre_tp_count += 1
 
             if fbars is not None:
-                hl = _window_hi_lo(fbars, prev.exit_ts, prev.exit_ts + horizon_sec)
+                hl = window_hi_lo(fbars, prev.exit_ts, prev.exit_ts + horizon_sec)
                 if hl is not None:
                     old_dir_rebound_checked += 1
                     fav, _ = _favorable_adverse(prev.side, prev.entry_price, hl[0], hl[1])
@@ -221,13 +251,14 @@ def run_whipsaw_attribution(
                         ps["combined_dh_loss_pct"] += (prev.ret + nxt.ret) * 100.0
 
     if rev_losers == 0:
-        return {"status": "clear", "reverse_losing_exits": 0, "gross_loss_share": 0.0}
+        return {"status": "clear", "reverse_losing_exits": 0, "gross_loss_share": 0.0, "top_toxic_pairs": []}
 
     dh_rate = (double_hit_count / paired_count) if paired_count > 0 else 0.0
     loss_share = abs(rev_loss_sum) / abs(total_gross_loss)
 
     top_pairs = []
-    for pkey, ps in sorted(pair_stats.items(), key=lambda kv: kv[1]["combined_dh_loss_pct"])[:10]:
+    toxic_items = [(k, ps) for k, ps in pair_stats.items() if ps["double_hit_count"] > 0]
+    for pkey, ps in sorted(toxic_items, key=lambda kv: kv[1]["combined_dh_loss_pct"])[:10]:
         top_pairs.append(
             {
                 "pair": pkey,

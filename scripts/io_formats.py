@@ -101,14 +101,18 @@ def to_float(value: Any, field: str, row_idx: int) -> float:
 def to_optional_float(value: Any, field: str, row_idx: int) -> float | None:
     if value is None or value == "":
         return None
+    if isinstance(value, bool):
+        raise LoaderError(f"Boolean not allowed for float field {field!r} at row {row_idx}")
     if isinstance(value, str) and value.strip().lower() in ("", "nan", "none", "null", "na"):
         return None
     try:
         num = float(value)
     except (TypeError, ValueError) as exc:
         raise LoaderError(f"Invalid float {value!r} for {field!r} at row {row_idx}") from exc
-    if not math.isfinite(num):
+    if math.isnan(num):
         return None
+    if not math.isfinite(num):
+        raise LoaderError(f"Non-finite float {value!r} for {field!r} at row {row_idx}")
     return num
 
 

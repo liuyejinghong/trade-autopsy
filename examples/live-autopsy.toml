@@ -1,0 +1,108 @@
+# Live-trading postmortem example config for trade-autopsy v0.2.0.
+# Demonstrates M0 hygiene filtering, trade economics, 1-to-1 reference backtest reconciliation,
+# M3 multi-horizon post-exit audit, and M7 worst-period / causal regime slices.
+
+[project]
+name = "live-strategy-postmortem"
+description = "Live ledger forensic audit with hygiene filtering, economics split, reference reconciliation, and regime slices."
+
+[inputs.trades]
+file = "data/live_trades.csv"
+id_col = "trade_id"
+entry_ts_col = "entry_ts"
+exit_ts_col = "exit_ts"
+side_col = "side"
+entry_price_col = "entry_price"
+exit_price_col = "exit_price"
+return_col = "return"
+return_unit = "decimal"
+rule_col = "rule"
+exit_reason_col = "exit_reason"
+domain_col = "domain"
+
+# Optional economics columns (omit any column you do not have; never fabricated)
+gross_amount_col = "gross_pnl"
+fee_col = "fee"
+fee_unit = "amount"
+fee_sign = "cost_positive"
+funding_col = "funding"
+funding_unit = "amount"
+funding_sign = "signed"
+pnl_amount_col = "net_pnl"
+notional_col = "notional"
+leverage_col = "leverage"
+
+# Generic metadata column mapping for [hygiene] rules
+[inputs.trades.metadata_cols]
+audit_tag = "audit_tag"
+ops_flag = "is_manual"
+
+[inputs.reference_trades]
+file = "data/reference_backtest_trades.csv"
+id_col = "trade_id"
+entry_ts_col = "entry_ts"
+exit_ts_col = "exit_ts"
+side_col = "side"
+entry_price_col = "entry_price"
+exit_price_col = "exit_price"
+return_col = "return"
+return_unit = "decimal"
+rule_col = "rule"
+exit_reason_col = "exit_reason"
+domain_col = "domain"
+
+[inputs.ohlcv_fine]
+file = "data/bars_1m.csv"
+ts_col = "ts"
+open_col = "open"
+high_col = "high"
+low_col = "low"
+close_col = "close"
+domain_col = "domain"
+ts_convention = "bar_open"
+bar_seconds = 60
+
+[inputs.ohlcv_anchor]
+file = "data/bars_1h.csv"
+ts_col = "ts"
+open_col = "open"
+high_col = "high"
+low_col = "low"
+close_col = "close"
+domain_col = "domain"
+ts_convention = "bar_open"
+bar_seconds = 3600
+
+[hygiene]
+exclude_if = [
+  { field = "audit_tag", op = "in", values = ["manual", "bug", "probe"], label = "non_strategy_tag" },
+  { field = "ops_flag", op = "eq", value = true, label = "manual_intervention" },
+]
+
+[reconciliation]
+entry_window_seconds = 3600
+require_same_domain = true
+require_same_side = true
+ambiguous_match = "best_cost"
+version_divergence_labeled = false
+
+[analysis]
+loss_deadband = 0.0001
+breakeven_win_cap_pct = 0.0025
+tp1_threshold_pct = 0.011
+post_exit_horizons_hours = [1.0, 4.0, 12.0]
+anchor_stop_reasons = ["hard_stop", "anchor_stop"]
+reverse_exit_reasons = ["reverse_exit"]
+meta_label_mode = "substantive_win"
+
+[analysis.derived_features]
+enabled = true
+feature_set = "standard_v1"
+asof = "closed_at_or_before"
+feed_meta = true
+
+[report]
+period = "month"
+top_periods_n = 5
+top_losers_n = 10
+include_regime_slices = true

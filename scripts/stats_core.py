@@ -1,8 +1,9 @@
-"""Pure-Python 3.11+ statistical primitives: tie-aware ROC-AUC, Wald-Wolfowitz, Purged K-Fold, L2 Logistic."""
+"""Pure-Python 3.11+ statistical primitives: tie-aware ROC-AUC, Hanley-McNeil CI, Wald-Wolfowitz, Purged K-Fold, L2 Logistic."""
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Sequence
 
 
@@ -60,6 +61,25 @@ def roc_auc_exact(y_true: Sequence[int], scores: Sequence[float]) -> float | Non
     return u_stat / (n_pos * n_neg)
 
 
+def auc_ci_hanley_mcneil(
+    auc: float | None,
+    n_pos: int,
+    n_neg: int,
+    z_crit: float = 1.959964,
+) -> tuple[float, float] | None:
+    """Hanley & McNeil (1982) closed-form approximate confidence interval for ROC-AUC."""
+    if auc is None or n_pos < 2 or n_neg < 2:
+        return None
+    a = max(0.0, min(1.0, float(auc)))
+    q1 = a / (2.0 - a) if (2.0 - a) > 1e-12 else 0.5
+    q2 = (2.0 * a * a) / (1.0 + a)
+    var = (a * (1.0 - a) + (n_pos - 1) * (q1 - a * a) + (n_neg - 1) * (q2 - a * a)) / (n_pos * n_neg)
+    se = math.sqrt(max(0.0, var))
+    lo = max(0.0, a - z_crit * se)
+    hi = min(1.0, a + z_crit * se)
+    return round(lo, 4), round(hi, 4)
+
+
 def spearman_corr(xs: Sequence[float], ys: Sequence[float]) -> float | None:
     n = len(xs)
     if n != len(ys) or n < 3:
@@ -112,7 +132,6 @@ def wald_wolfowitz_runs_test(binary_seq: Sequence[int]) -> dict[str, float | int
         p_val = 1.0
     else:
         std_r = math.sqrt(var_r)
-        # Continuity correction toward expectation
         diff = runs - mu_r
         if abs(diff) <= 0.5:
             z_stat = 0.0
@@ -139,13 +158,7 @@ def purged_kfold_splits(
     n_splits: int = 5,
     embargo_pct: float = 0.01,
 ) -> list[tuple[list[int], list[int]]]:
-    """Lopez de Prado (2018) Ch. 7 Purged & Embargoed K-Fold for overlapping trade intervals.
-
-    Assumes inputs are ordered chronologically by entry_ts.
-    Removes any training sample whose [entry_ts, exit_ts] overlaps any test sample's
-    [entry_ts, exit_ts], plus an embargo of `ceil(n * embargo_pct)` samples immediately after
-    the test block.
-    """
+    """Lopez de Prado (2018) Ch. 7 Purged & Embargoed K-Fold for overlapping trade intervals."""
     n = len(entry_ts)
     if n < n_splits or n_splits < 2:
         return []
@@ -163,7 +176,6 @@ def purged_kfold_splits(
         for i in range(n):
             if start <= i < embargo_end:
                 continue
-            # Overlap test: [entry_i, exit_i] intersects [t_min, t_max]
             if entry_ts[i] <= t_max and exit_ts[i] >= t_min:
                 continue
             train_idx.append(i)
@@ -204,27 +216,32 @@ def _solve_linear_system(a: list[list[float]], b: list[float]) -> list[float] | 
     return [mat[i][m] for i in range(m)]
 
 
-def fit_predict_logistic(
+@dataclass(frozen=True, slots=True)
+class LogisticModel:
+    constant_prob: float | None
+    active_cols: list[int]
+    meds: list[float]
+    means: list[float]
+    stds: list[float]
+    weights: list[float]
+
+
+def fit_logistic_model(
     x_train_raw: Sequence[Sequence[float | None]],
     y_train: Sequence[int],
-    x_test_raw: Sequence[Sequence[float | None]],
     l2_reg: float = 1.0,
     max_iter: int = 35,
-) -> list[float]:
-    """L2-regularized logistic regression with strict train-only median imputation & Z-score scaling."""
+) -> LogisticModel:
+    """Fit L2-regularized logistic regression with strict train-only imputation & Z-score scaling."""
     n_tr = len(x_train_raw)
-    n_te = len(x_test_raw)
-    if n_te == 0:
-        return []
     if n_tr < 4:
         base_p = sum(y_train) / n_tr if n_tr else 0.5
-        return [base_p] * n_te
+        return LogisticModel(base_p, [], [], [], [], [])
     p_pos = sum(1 for y in y_train if y == 1)
     if p_pos == 0 or p_pos == n_tr:
-        return [p_pos / n_tr] * n_te
+        return LogisticModel(p_pos / n_tr, [], [], [], [], [])
 
     d = len(x_train_raw[0])
-    # Compute train-only median & mean/std per feature
     meds: list[float] = []
     means: list[float] = []
     stds: list[float] = []
@@ -248,28 +265,23 @@ def fit_predict_logistic(
             active_cols.append(j)
 
     if not active_cols:
-        return [p_pos / n_tr] * n_te
+        return LogisticModel(p_pos / n_tr, [], meds, means, stds, [])
 
-    def transform(rows: Sequence[Sequence[float | None]]) -> list[list[float]]:
-        out_m: list[list[float]] = []
-        for row in rows:
-            vec = [1.0]  # intercept
-            for j in active_cols:
-                raw = row[j]
-                val = float(raw) if (raw is not None and math.isfinite(raw)) else meds[j]
-                z = (val - means[j]) / stds[j]
-                vec.append(max(-8.0, min(8.0, z)))
-            out_m.append(vec)
-        return out_m
+    x_tr: list[list[float]] = []
+    for row in x_train_raw:
+        vec = [1.0]
+        for j in active_cols:
+            raw = row[j]
+            val = float(raw) if (raw is not None and math.isfinite(raw)) else meds[j]
+            z = (val - means[j]) / stds[j]
+            vec.append(max(-8.0, min(8.0, z)))
+        x_tr.append(vec)
 
-    x_tr = transform(x_train_raw)
-    x_te = transform(x_test_raw)
-    m = len(x_tr[0])  # 1 + len(active_cols)
+    m = len(x_tr[0])
     w = [0.0] * m
     w[0] = math.log(p_pos / (n_tr - p_pos))
     lam = max(1e-4, float(l2_reg))
 
-    # Damped Newton-Raphson (IRLS) with L2 ridge on non-intercept weights
     for _ in range(max_iter):
         grad = [0.0] * m
         hess = [[0.0] * m for _ in range(m)]
@@ -296,7 +308,6 @@ def fit_predict_logistic(
 
         step = _solve_linear_system(hess, grad)
         if step is None:
-            # Safe fallback: small gradient step
             lr = 0.1 / n_tr
             for k in range(m):
                 w[k] -= lr * grad[k]
@@ -308,4 +319,40 @@ def fit_predict_logistic(
         if max_step < 1e-5:
             break
 
-    return [_sigmoid(sum(w[k] * row[k] for k in range(m))) for row in x_te]
+    return LogisticModel(None, active_cols, meds, means, stds, w)
+
+
+def predict_logistic_model(
+    model: LogisticModel,
+    x_test_raw: Sequence[Sequence[float | None]],
+) -> list[float]:
+    n_te = len(x_test_raw)
+    if n_te == 0:
+        return []
+    if model.constant_prob is not None:
+        return [model.constant_prob] * n_te
+    w = model.weights
+    preds: list[float] = []
+    for row in x_test_raw:
+        dot = w[0]
+        for idx, j in enumerate(model.active_cols, start=1):
+            raw = row[j]
+            val = float(raw) if (raw is not None and math.isfinite(raw)) else model.meds[j]
+            z = max(-8.0, min(8.0, (val - model.means[j]) / model.stds[j]))
+            dot += w[idx] * z
+        preds.append(_sigmoid(dot))
+    return preds
+
+
+def fit_predict_logistic(
+    x_train_raw: Sequence[Sequence[float | None]],
+    y_train: Sequence[int],
+    x_test_raw: Sequence[Sequence[float | None]],
+    l2_reg: float = 1.0,
+    max_iter: int = 35,
+) -> list[float]:
+    """Fit L2 logistic regression and predict probabilities on test rows."""
+    if not x_test_raw:
+        return []
+    model = fit_logistic_model(x_train_raw, y_train, l2_reg=l2_reg, max_iter=max_iter)
+    return predict_logistic_model(model, x_test_raw)
